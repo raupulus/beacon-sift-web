@@ -239,13 +239,13 @@ class RssAtomAdapter implements FeedAdapterInterface
     private function parseDate(string $rawDate): Carbon
     {
         if (trim($rawDate) === '') {
-            return now();
+            return now()->utc();
         }
 
         try {
             return Carbon::parse($rawDate);
         } catch (Throwable) {
-            return now();
+            return now()->utc();
         }
     }
 }

@@ -218,4 +218,15 @@ class NewsItem extends Model
 
         return hash('sha256', $sourceId.'|'.$identity);
     }
+
+    /**
+     * Normaliza un titular (minúsculas y espacios colapsados) para detectar duplicados
+     * cuando una fuente modifica el slug/URL o el GUID tras publicar.
+     */
+    public static function normalizeTitle(string $title): string
+    {
+        $collapsed = (string) preg_replace('/\s+/u', ' ', trim($title));
+
+        return mb_strtolower($collapsed, 'UTF-8');
+    }
 }

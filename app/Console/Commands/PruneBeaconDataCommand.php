@@ -19,12 +19,13 @@ class PruneBeaconDataCommand extends Command
 
     public function handle(): int
     {
+        $nowUtc = now()->utc();
         $logDays = (int) config('beacon.fetch_logs_retention_days', 30);
         $deletedLogs = 0;
 
         if ($logDays > 0) {
             $deletedLogs = SourceFetchLog::query()
-                ->where('fetched_at', '<', now()->subDays($logDays))
+                ->where('fetched_at', '<', $nowUtc->copy()->subDays($logDays))
                 ->delete();
         }
 
@@ -33,7 +34,7 @@ class PruneBeaconDataCommand extends Command
 
         if ($itemDays > 0) {
             $deletedItems = NewsItem::query()
-                ->where('published_at', '<', now()->subDays($itemDays))
+                ->where('published_at', '<', $nowUtc->copy()->subDays($itemDays))
                 ->delete();
         }
 

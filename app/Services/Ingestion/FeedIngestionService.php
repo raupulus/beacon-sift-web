@@ -8,14 +8,15 @@ use App\Events\NewsItemCreated;
 use App\Models\NewsItem;
 use App\Models\Source;
 use App\Models\SourceFetchLog;
+use Carbon\Carbon;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Throwable;
 
 /**
  * Orquesta la ingesta HTTP respetando cabeceras de caché (ETag, Last-Modified),
- * deduplicación por fingerprint SHA-256, auditoría en source_fetch_logs y
- * difusión en tiempo real mediante WebSockets públicos (NewsItemCreated).
+ * deduplicación por fingerprint SHA-256 y coincidencia secundaria por fuente/título,
+ * auditoría en source_fetch_logs y difusión en tiempo real mediante WebSockets públicos (NewsItemCreated).
  */
 class FeedIngestionService
 {
@@ -104,12 +105,30 @@ class FeedIngestionService
                     continue;
                 }
 
-                $priority = $parsed->priorityOverride ?? $source->priority;
-                $mergedTags = array_values(array_unique(array_merge($source->tags ?? [], $parsed->tags)));
                 $publishedAt = $parsed->publishedAt->copy()->utc();
                 if ($publishedAt->greaterThan($now)) {
                     $publishedAt = $now->copy();
                 }
+
+                $mergedTags = array_values(array_unique(array_merge($source->tags ?? [], $parsed->tags)));
+                $duplicate = $this->findSecondaryDuplicate($source, $parsed, $publishedAt);
+
+                if ($duplicate !== null) {
+                    $duplicate->forceFill([
+                        'external_id' => $parsed->externalId,
+                        'fingerprint' => $fingerprint,
+                        'title' => $parsed->title,
+                        'url' => $parsed->url,
+                        'snippet' => $parsed->snippet ?? $duplicate->snippet,
+                        'image_url' => $parsed->imageUrl ?? $duplicate->image_url,
+                        'author' => $parsed->author ?? $duplicate->author,
+                        'tags' => $mergedTags,
+                    ])->save();
+
+                    continue;
+                }
+
+                $priority = $parsed->priorityOverride ?? $source->priority;
 
                 $item = NewsItem::query()->create([
                     'source_id' => $source->id,
@@ -178,6 +197,42 @@ class FeedIngestionService
         }
     }
 
+    /**
+     * Busca una entrada ya existente de la misma fuente cuando el medio modificó
+     * el slug/URL o el GUID tras publicar (mismo titular normalizado y misma fecha
+     * exacta de publicación, o misma URL con titular equivalente).
+     */
+    private function findSecondaryDuplicate(Source $source, ParsedFeedItem $parsed, Carbon $publishedAt): ?NewsItem
+    {
+        $normalizedTitle = NewsItem::normalizeTitle($parsed->title);
+
+        $sameTimestampCandidates = NewsItem::query()
+            ->where('source_id', $source->id)
+            ->where('published_at', $publishedAt)
+            ->get();
+
+        foreach ($sameTimestampCandidates as $candidate) {
+            if (NewsItem::normalizeTitle($candidate->title) === $normalizedTitle) {
+                return $candidate;
+            }
+        }
+
+        if ($parsed->externalId !== null && trim($parsed->externalId) !== '') {
+            $sameUrlCandidates = NewsItem::query()
+                ->where('source_id', $source->id)
+                ->where('url', $parsed->url)
+                ->get();
+
+            foreach ($sameUrlCandidates as $candidate) {
+                if (NewsItem::normalizeTitle($candidate->title) === $normalizedTitle) {
+                    return $candidate;
+                }
+            }
+        }
+
+        return null;
+    }
+
     private function resolveAdapter(SourceFormat $format): FeedAdapterInterface
     {
         return match ($format) {
@@ -192,7 +247,7 @@ class FeedIngestionService
      */
     private function recordFailure(Source $source, string $message, ?int $httpStatus, int $durationMs): array
     {
-        $now = now();
+        $now = now()->utc();
 
         $source->forceFill([
             'last_fetched_at' => $now,

@@ -16,7 +16,7 @@ class WebPagesTest extends TestCase
     {
         $source = Source::factory()->create(['slug' => 'debian-feed', 'name' => 'Debian Feed', 'type' => 'debian']);
 
-        NewsItem::factory()->create([
+        $visibleItem = NewsItem::factory()->create([
             'source_id' => $source->id,
             'title' => 'Debian 13 point release available',
             'type' => 'debian',
@@ -40,6 +40,7 @@ class WebPagesTest extends TestCase
             ->assertSee('Mostrando 1 de 1 entradas')
             ->assertSee(route('feed.rss', ['type' => 'debian', 'priority' => 'high', 'q' => 'Debian']))
             ->assertSee('Copiar enlace RSS')
+            ->assertSee("initialIds: JSON.parse('[{$visibleItem->id}]')", false)
             ->assertDontSee('Unrelated hardware benchmark');
     }
 

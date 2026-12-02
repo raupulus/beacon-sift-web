@@ -261,4 +261,239 @@ XML;
         $this->assertDatabaseCount('source_fetch_logs', 1);
         $this->assertDatabaseCount('news_items', 1);
     }
+
+    public function test_updates_existing_item_instead_of_duplicating_when_feed_changes_url_and_guid(): void
+    {
+        Event::fake([NewsItemCreated::class]);
+
+        $source = Source::factory()->create([
+            'slug' => 'xda-developers',
+            'url' => 'https://example.org/xda.xml',
+            'format' => SourceFormat::Rss,
+            'type' => 'tech',
+            'priority' => Priority::Low,
+            'priority_weight' => Priority::Low->weight(),
+        ]);
+
+        $firstRss = <<<'XML'
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>XDA Developers</title>
+    <item>
+      <guid isPermaLink="true">https://www.xda-developers.com/this-gba-emulator-dual-screen/</guid>
+      <title>This GBA emulator gives classic games a dual-screen upgrade</title>
+      <link>https://www.xda-developers.com/this-gba-emulator-dual-screen/</link>
+      <description>Initial snippet</description>
+      <pubDate>Fri, 27 Nov 2026 16:31:21 GMT</pubDate>
+    </item>
+  </channel>
+</rss>
+XML;
+
+        $secondRss = <<<'XML'
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>XDA Developers</title>
+    <item>
+      <guid isPermaLink="true">https://www.xda-developers.com/gba-emulator-dual-screen/</guid>
+      <title>This GBA emulator gives classic games a dual-screen upgrade</title>
+      <link>https://www.xda-developers.com/gba-emulator-dual-screen/</link>
+      <description>Updated snippet</description>
+      <pubDate>Fri, 27 Nov 2026 16:31:21 GMT</pubDate>
+    </item>
+  </channel>
+</rss>
+XML;
+
+        Http::fake([
+            'https://example.org/xda.xml' => Http::sequence()
+                ->push($firstRss, 200)
+                ->push($secondRss, 200)
+                ->push($secondRss, 200),
+        ]);
+
+        $service = app(FeedIngestionService::class);
+
+        $first = $service->ingest($source);
+        $this->assertSame(1, $first['created']);
+        $originalId = NewsItem::query()->firstOrFail()->id;
+
+        $second = $service->ingest($source->fresh());
+        $this->assertSame(FetchStatus::Success, $second['status']);
+        $this->assertSame(0, $second['created']);
+        $this->assertDatabaseCount('news_items', 1);
+
+        $updated = NewsItem::query()->firstOrFail();
+        $this->assertSame($originalId, $updated->id);
+        $this->assertSame('https://www.xda-developers.com/gba-emulator-dual-screen/', $updated->url);
+        $this->assertSame('https://www.xda-developers.com/gba-emulator-dual-screen/', $updated->external_id);
+        $this->assertSame(
+            NewsItem::makeFingerprint($source->id, $updated->external_id, $updated->url),
+            $updated->fingerprint,
+        );
+        $this->assertSame('Updated snippet', $updated->snippet);
+
+        // Tercera ingesta idéntica entra por el fingerprint ya actualizado
+        $third = $service->ingest($source->fresh());
+        $this->assertSame(0, $third['created']);
+        $this->assertDatabaseCount('news_items', 1);
+
+        // Solo debe emitirse una vez hacia WebSockets/bots
+        Event::assertDispatchedTimes(NewsItemCreated::class, 1);
+    }
+
+    public function test_secondary_deduplication_preserves_distinct_items_with_same_title_or_shared_url(): void
+    {
+        Event::fake([NewsItemCreated::class]);
+
+        $source = Source::factory()->create([
+            'slug' => 'mixed-feed',
+            'url' => 'https://example.org/mixed.xml',
+            'format' => SourceFormat::Rss,
+            'type' => 'linux',
+        ]);
+
+        $rssXml = <<<'XML'
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>Mixed Feed</title>
+    <item>
+      <guid>/node/100</guid>
+      <title>CISA Adds Four Known Exploited Vulnerabilities to Catalog</title>
+      <link>https://example.org/alerts/2026/11/18/kev</link>
+      <pubDate>Wed, 18 Nov 2026 11:00:00 GMT</pubDate>
+    </item>
+    <item>
+      <guid>/node/101</guid>
+      <title>CISA Adds Four Known Exploited Vulnerabilities to Catalog</title>
+      <link>https://example.org/alerts/2026/11/20/kev</link>
+      <pubDate>Fri, 20 Nov 2026 11:00:00 GMT</pubDate>
+    </item>
+    <item>
+      <guid>kernel.org,stable,7.2.15,2026-11-01</guid>
+      <title>7.2.15: stable</title>
+      <link>https://www.kernel.org/</link>
+      <pubDate>Sun, 01 Nov 2026 11:44:56 GMT</pubDate>
+    </item>
+    <item>
+      <guid>kernel.org,stable,7.3.5,2026-11-17</guid>
+      <title>7.3.5: stable</title>
+      <link>https://www.kernel.org/</link>
+      <pubDate>Tue, 17 Nov 2026 09:17:28 GMT</pubDate>
+    </item>
+  </channel>
+</rss>
+XML;
+
+        Http::fake([
+            'https://example.org/mixed.xml' => Http::response($rssXml, 200),
+        ]);
+
+        $result = app(FeedIngestionService::class)->ingest($source);
+
+        $this->assertSame(4, $result['created']);
+        $this->assertDatabaseCount('news_items', 4);
+    }
+
+    public function test_due_for_fetch_respects_interval_when_app_timezone_is_not_utc(): void
+    {
+        $previousAppTimezone = config('app.timezone');
+        $previousPhpTimezone = date_default_timezone_get();
+
+        config()->set('app.timezone', 'Europe/Madrid');
+        date_default_timezone_set('Europe/Madrid');
+
+        try {
+            $okSource = Source::factory()->create([
+                'slug' => 'madrid-ok',
+                'url' => 'https://example.org/ok.xml',
+                'interval_minutes' => 60,
+                'next_fetch_at' => null,
+            ]);
+
+            $failingSource = Source::factory()->create([
+                'slug' => 'madrid-fail',
+                'url' => 'https://example.org/fail.xml',
+                'interval_minutes' => 60,
+                'next_fetch_at' => null,
+            ]);
+
+            Http::fake([
+                'https://example.org/ok.xml' => Http::response('', 304),
+                'https://example.org/fail.xml' => Http::response('Server Error', 500),
+            ]);
+
+            $service = app(FeedIngestionService::class);
+            $service->ingest($okSource);
+            $service->ingest($failingSource);
+
+            // 1 minuto después ninguna de las dos debe volver a vencer todavía
+            $this->travel(1)->minutes();
+            $this->assertSame([], Source::query()->dueForFetch()->pluck('slug')->all());
+
+            // Pasados 60+ minutos ambas vuelven a ser elegibles
+            $this->travel(60)->minutes();
+            $dueSlugs = Source::query()->dueForFetch()->orderBy('slug')->pluck('slug')->all();
+            $this->assertSame(['madrid-fail', 'madrid-ok'], $dueSlugs);
+        } finally {
+            $this->travelBack();
+            config()->set('app.timezone', $previousAppTimezone);
+            date_default_timezone_set($previousPhpTimezone);
+        }
+    }
+
+    public function test_deduplicate_command_supports_dry_run_and_removes_duplicates_keeping_latest(): void
+    {
+        $source = Source::factory()->create(['slug' => 'xda-developers']);
+        $publishedAt = now()->utc()->subHours(2)->startOfSecond();
+
+        $olderDuplicate = NewsItem::factory()->create([
+            'source_id' => $source->id,
+            'title' => 'This GBA emulator gives classic games a dual-screen upgrade',
+            'url' => 'https://www.xda-developers.com/this-gba-emulator/',
+            'published_at' => $publishedAt,
+        ]);
+
+        $latestCanonical = NewsItem::factory()->create([
+            'source_id' => $source->id,
+            'title' => '  This GBA emulator gives classic games a   dual-screen upgrade ',
+            'url' => 'https://www.xda-developers.com/gba-emulator/',
+            'published_at' => $publishedAt,
+        ]);
+
+        // Misma fuente y mismo título, pero distinta fecha de publicación: NO es duplicado
+        $differentDay = NewsItem::factory()->create([
+            'source_id' => $source->id,
+            'title' => 'This GBA emulator gives classic games a dual-screen upgrade',
+            'url' => 'https://www.xda-developers.com/gba-emulator-part-2/',
+            'published_at' => $publishedAt->copy()->addDays(2),
+        ]);
+
+        // Misma URL, distinto título (caso kernel.org): NO es duplicado
+        $sharedUrlDifferentTitle = NewsItem::factory()->create([
+            'source_id' => $source->id,
+            'title' => 'Different article sharing URL',
+            'url' => 'https://www.xda-developers.com/gba-emulator/',
+            'published_at' => $publishedAt->copy()->addHour(),
+        ]);
+
+        $this->artisan('beacon:deduplicate', ['--dry-run' => true])
+            ->expectsOutputToContain('DRY-RUN')
+            ->assertSuccessful();
+
+        $this->assertDatabaseCount('news_items', 4);
+
+        $this->artisan('beacon:deduplicate')
+            ->expectsOutputToContain('1 entrada(s) duplicada(s) eliminada(s)')
+            ->assertSuccessful();
+
+        $this->assertDatabaseCount('news_items', 3);
+        $this->assertDatabaseMissing('news_items', ['id' => $olderDuplicate->id]);
+        $this->assertDatabaseHas('news_items', ['id' => $latestCanonical->id]);
+        $this->assertDatabaseHas('news_items', ['id' => $differentDay->id]);
+        $this->assertDatabaseHas('news_items', ['id' => $sharedUrlDifferentTitle->id]);
+    }
 }

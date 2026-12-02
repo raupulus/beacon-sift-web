@@ -1,6 +1,6 @@
 # AGENTS.md — Guía de contexto y reglas para `beacon-sift-web`
 
-*Última actualización: 2026-11-21*
+*Última actualización: 2026-12-01*
 
 Este documento define las directrices obligatorias, arquitectura, protocolo residente de documentación y convenciones técnicas del servicio independiente **`beacon-sift-web`** (`https://feed.raupulus.dev`).
 
@@ -62,7 +62,7 @@ web/
 ├── .gitignore                       # Exclusiones (incluye /sources.json, /storage/app/sources.json, /docs/planning/, /docs/auditorias/)
 ├── sources.example.json             # Plantilla declarativa de fuentes
 ├── app/
-│   ├── Console/Commands/            # SyncSourcesCommand, FetchFeedsCommand, PruneBeaconDataCommand
+│   ├── Console/Commands/            # SyncSourcesCommand, FetchFeedsCommand, PruneBeaconDataCommand, DeduplicateNewsItemsCommand
 │   ├── Enums/                       # Priority, SourceFormat, FetchStatus
 │   ├── Events/                      # NewsItemCreated (ShouldBroadcastNow -> Reverb)
 │   ├── Helpers/                     # helpers.php (format_date)
@@ -102,7 +102,7 @@ web/
 │   ├── js/app.js                    # Alpine + Laravel Echo (Reverb)
 │   └── views/                       # layouts/app, components/news-card, home, sources, rss, about, privacy, cookies, errors/
 ├── routes/                          # web.php, api.php, channels.php, console.php
-└── tests/                           # Unit/Ingestion/* y Feature/* (23 tests)
+└── tests/                           # Unit/Ingestion/* y Feature/*
 ```
 
 ---
@@ -171,6 +171,7 @@ Protocolo obligatorio aplicable a **todas** las tareas presentes y futuras en es
 | Trampa | Módulos afectados | Efecto / Cómo evitarla |
 |---|---|---|
 | SQL específico PostgreSQL vs tests SQLite | `migrations/2026_05_01_000002_*`, `NewsItem::scopeSearch()` | `phpunit.xml` usa SQLite `:memory:`; toda sintaxis `pgsql` (`GIN`, `to_tsvector`, `ILIKE`) debe quedar tras `DB::getDriverName() === 'pgsql'`. |
+| Mezcla de `now()` local y `now()->utc()` en BD | `Source::scopeDueForFetch()`, `FeedIngestionService`, `PruneBeaconDataCommand` | Si `APP_TIMEZONE` no es `UTC` (ej. `Europe/Madrid`), Eloquent serializa fechas sin offset (`Y-m-d H:i:s`) y las comparaciones con `next_fetch_at` en UTC fallan sondeando cada minuto. Usar siempre `now()->utc()` al escribir o comparar timestamps en BD. |
 | Directiva `@error` de Blade vs Alpine.js | `resources/views/**/*.blade.php` | Usar siempre `x-on:error="..."` en vez de `@error="..."` dentro de vistas Blade para evitar errores de compilación `Unclosed if`. |
 | `sources.json` local excluido en Git | `config/beacon.php`, `SourceSyncService` | Versionar solo `sources.example.json`; `storage/app/sources.json` y `/sources.json` están ignorados en `.gitignore`. |
 | Ruptura de contrato `/api/v1/*` o `news.created` | `Api/V1/*`, `NewsItemCreated`, `NewsItemResource` | Los bots externos (`beacon-sift-bot-telegram`, `beacon-sift-bot-discord`) dependen del esquema JSON exacto. |

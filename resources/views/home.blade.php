@@ -4,6 +4,7 @@
 <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8"
      x-data="{
         liveItems: [],
+        initialIds: @js($items->pluck('id')->all()),
         activeType: @js($filters['type']),
         activePriority: @js($filters['priority']),
         activeSource: @js($filters['source']),
@@ -21,6 +22,7 @@
         },
         handleIncoming(item) {
             if (!this.matchesFilter(item)) return;
+            if (this.initialIds.includes(item.id)) return;
             if (this.liveItems.some((existing) => existing.id === item.id)) return;
             this.liveItems.unshift(item);
             if (this.liveItems.length > 20) this.liveItems.pop();

@@ -67,12 +67,12 @@ class JsonAdapter implements FeedAdapterInterface
             $author = is_scalar($rawAuthor) && trim((string) $rawAuthor) !== '' ? trim((string) $rawAuthor) : null;
 
             $rawDate = data_get($entry, $dateField);
-            $publishedAt = now();
+            $publishedAt = now()->utc();
             if (is_scalar($rawDate) && trim((string) $rawDate) !== '') {
                 try {
                     $publishedAt = Carbon::parse((string) $rawDate);
                 } catch (Throwable) {
-                    $publishedAt = now();
+                    $publishedAt = now()->utc();
                 }
             }
 

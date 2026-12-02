@@ -135,9 +135,11 @@ class Source extends Model
      */
     public function scopeDueForFetch(Builder $query): Builder
     {
-        return $query->active()->where(function (Builder $builder): void {
+        $nowUtc = now()->utc();
+
+        return $query->active()->where(function (Builder $builder) use ($nowUtc): void {
             $builder->whereNull('next_fetch_at')
-                ->orWhere('next_fetch_at', '<=', now());
+                ->orWhere('next_fetch_at', '<=', $nowUtc);
         });
     }
 }

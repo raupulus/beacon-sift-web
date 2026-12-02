@@ -52,12 +52,12 @@ class CveNvdAdapter implements FeedAdapterInterface
 
             $url = 'https://nvd.nist.gov/vuln/detail/'.rawurlencode($cveId);
 
-            $publishedAt = now();
+            $publishedAt = now()->utc();
             if (isset($cve['published']) && is_string($cve['published'])) {
                 try {
-                    $publishedAt = Carbon::parse($cve['published']);
+                    $publishedAt = Carbon::parse($cve['published'], 'UTC');
                 } catch (Throwable) {
-                    $publishedAt = now();
+                    $publishedAt = now()->utc();
                 }
             }
 
